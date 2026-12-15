@@ -7,11 +7,11 @@ import time
 
 import fastapi
 import pytest
+from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
 from assessment_routes.v3 import push_timing, results_push_routes
-from database.dependencies import engine
 from database.models import Assessment, BibleRevision, EflomalAssessment
 
 prefix = "v3"
@@ -170,7 +170,8 @@ def _delay(monkeypatch, owner, name, is_async=True):
     [
         ("body_read", Request, "body", True),
         ("json_parse", Request, "json", True),
-        ("db_connect", engine.sync_engine.dialect, "connect", False),
+        # The class, not our engine: test_db_engine reloads the module and replaces it.
+        ("db_connect", PGDialect_asyncpg, "connect", False),
         ("auth", results_push_routes, "is_user_authorized_for_assessment", True),
         ("validation", fastapi.dependencies.utils, "request_body_to_args", True),
         ("row_build", results_push_routes, "_parse_vref", False),
