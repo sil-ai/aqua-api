@@ -10,6 +10,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assessment_routes.v3.push_timing import PushTimingRoute, mark, time_db_connect
 from database.dependencies import get_db
 from database.models import (
     AlignmentThresholdScores,
@@ -39,7 +40,7 @@ from utils.logging_config import setup_logger
 container_id = socket.gethostname()
 logger = setup_logger(__name__, container_id=container_id)
 
-router = fastapi.APIRouter()
+router = fastapi.APIRouter(route_class=PushTimingRoute)
 
 # _BATCH_SIZE controls DB insert chunking; _MAX_BODY_ITEMS caps HTTP request
 # size.  They are intentionally equal to keep request sizing aligned with DB
@@ -76,6 +77,7 @@ async def _get_authorized_assessment(
         raise HTTPException(
             status_code=403, detail="Not authorized for this assessment"
         )
+    mark("auth")
     return assessment
 
 
@@ -93,6 +95,7 @@ async def _batch_insert(db, model_cls, rows):
     for i in range(0, len(rows), batch_size):
         batch = rows[i : i + batch_size]
         await db.execute(insert(model_cls).values(batch))
+    mark("insert")
 
 
 def _build_score_rows(assessment_id: int, items: List[AssessmentResultItem]):
@@ -136,6 +139,7 @@ def _check_body_size(body):
 @router.post(
     "/assessment/{assessment_id}/results",
     response_model=InsertResponse,
+    dependencies=[Depends(time_db_connect)],
 )
 async def push_results(
     assessment_id: int,
@@ -153,11 +157,14 @@ async def push_results(
     """
     if not body:
         return InsertResponse(ids=[])
+    mark("validation", row_count=len(body))
     _check_body_size(body)
     rows = _build_score_rows(assessment_id, body)
+    mark("row_build")
     try:
         await _batch_insert(db, AssessmentResult, rows)
         await db.commit()
+        mark("commit")
         return InsertResponse(ids=[])
     except IntegrityError:
         await db.rollback()
@@ -194,6 +201,7 @@ async def push_results(
 @router.post(
     "/assessment/{assessment_id}/alignment-scores",
     response_model=InsertResponse,
+    dependencies=[Depends(time_db_connect)],
 )
 async def push_alignment_scores(
     assessment_id: int,
@@ -217,6 +225,7 @@ async def push_alignment_scores(
     """
     if not body:
         return InsertResponse(ids=[])
+    mark("validation", row_count=len(body))
     _check_body_size(body)
     rows = []
     for item in body:
@@ -236,9 +245,11 @@ async def push_alignment_scores(
                 "verse": verse,
             }
         )
+    mark("row_build")
     try:
         await _batch_insert(db, AlignmentTopSourceScores, rows)
         await db.commit()
+        mark("commit")
         return InsertResponse(ids=[])
     except IntegrityError:
         await db.rollback()
@@ -275,6 +286,7 @@ async def push_alignment_scores(
 @router.post(
     "/assessment/{assessment_id}/alignment-threshold-scores",
     response_model=InsertResponse,
+    dependencies=[Depends(time_db_connect)],
 )
 async def push_alignment_threshold_scores(
     assessment_id: int,
@@ -303,6 +315,7 @@ async def push_alignment_threshold_scores(
     """
     if not body:
         return InsertResponse(ids=[])
+    mark("validation", row_count=len(body))
     _check_body_size(body)
     rows = []
     for item in body:
@@ -322,9 +335,11 @@ async def push_alignment_threshold_scores(
                 "verse": verse,
             }
         )
+    mark("row_build")
     try:
         await _batch_insert(db, AlignmentThresholdScores, rows)
         await db.commit()
+        mark("commit")
         return InsertResponse(ids=[])
     except IntegrityError:
         await db.rollback()

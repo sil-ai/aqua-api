@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assessment_routes.v3.push_timing import PushTimingRoute, mark, time_db_connect
 from database.dependencies import get_db
 from database.models import (
     Assessment,
@@ -45,7 +46,7 @@ from utils.logging_config import setup_logger
 container_id = socket.gethostname()
 logger = setup_logger(__name__, container_id=container_id)
 
-router = fastapi.APIRouter()
+router = fastapi.APIRouter(route_class=PushTimingRoute)
 
 # _BATCH_SIZE controls DB insert chunking; _MAX_BODY_ITEMS caps HTTP request
 # size.  They are intentionally equal to keep request sizing aligned with DB
@@ -99,6 +100,11 @@ async def _get_eflomal_assessment(
     return eflomal
 
 
+async def _time_user_lookup(_: UserModel = Depends(get_current_user)) -> None:
+    """Charge the user lookup to ``auth``; without this it would count as validation."""
+    mark("auth")
+
+
 async def _batch_insert(db, model_cls, rows):
     _PG_MAX_PARAMS = 32_767
     cols_per_row = len(model_cls.__table__.columns)
@@ -129,6 +135,7 @@ async def _batch_upsert(db, model_cls, rows, conflict_cols, update_cols):
         ).returning(model_cls.id)
         result = await db.execute(stmt)
         affected_ids.extend(r[0] for r in result.fetchall())
+    mark("insert")
     return affected_ids
 
 
@@ -406,6 +413,7 @@ async def push_eflomal_metadata(
 @router.post(
     "/assessment/{assessment_id}/eflomal-dictionary",
     response_model=InsertResponse,
+    dependencies=[Depends(time_db_connect), Depends(_time_user_lookup)],
 )
 async def push_eflomal_dictionary(
     assessment_id: int,
@@ -423,11 +431,13 @@ async def push_eflomal_dictionary(
 
     Returns the list of affected row IDs in the same order as the input.
     """
+    mark("validation")
     eflomal = await _get_eflomal_assessment(assessment_id, db)
     if not await is_user_authorized_for_assessment(current_user.id, assessment_id, db):
         raise HTTPException(
             status_code=403, detail="Not authorized for this assessment"
         )
+    mark("auth")
 
     if not body:
         return InsertResponse(ids=[])
@@ -443,6 +453,7 @@ async def push_eflomal_dictionary(
         }
         for item in body
     ]
+    mark("row_build", row_count=len(body))
     try:
         ids = await _batch_upsert(
             db,
@@ -452,6 +463,7 @@ async def push_eflomal_dictionary(
             update_cols=["count", "probability"],
         )
         await db.commit()
+        mark("commit")
         return InsertResponse(ids=ids)
     except IntegrityError:
         await db.rollback()
@@ -488,6 +500,7 @@ async def push_eflomal_dictionary(
 @router.post(
     "/assessment/{assessment_id}/eflomal-target-word-counts",
     response_model=InsertResponse,
+    dependencies=[Depends(time_db_connect), Depends(_time_user_lookup)],
 )
 async def push_eflomal_target_word_counts(
     assessment_id: int,
@@ -505,11 +518,13 @@ async def push_eflomal_target_word_counts(
 
     Returns the list of affected row IDs in the same order as the input.
     """
+    mark("validation")
     eflomal = await _get_eflomal_assessment(assessment_id, db)
     if not await is_user_authorized_for_assessment(current_user.id, assessment_id, db):
         raise HTTPException(
             status_code=403, detail="Not authorized for this assessment"
         )
+    mark("auth")
 
     if not body:
         return InsertResponse(ids=[])
@@ -523,6 +538,7 @@ async def push_eflomal_target_word_counts(
         }
         for item in body
     ]
+    mark("row_build", row_count=len(body))
     try:
         ids = await _batch_upsert(
             db,
@@ -532,6 +548,7 @@ async def push_eflomal_target_word_counts(
             update_cols=["count"],
         )
         await db.commit()
+        mark("commit")
         return InsertResponse(ids=ids)
     except IntegrityError:
         await db.rollback()
@@ -568,6 +585,7 @@ async def push_eflomal_target_word_counts(
 @router.post(
     "/assessment/{assessment_id}/eflomal-priors",
     response_model=InsertResponse,
+    dependencies=[Depends(time_db_connect), Depends(_time_user_lookup)],
 )
 async def push_eflomal_priors(
     assessment_id: int,
@@ -585,11 +603,13 @@ async def push_eflomal_priors(
 
     Returns the list of affected row IDs in the same order as the input.
     """
+    mark("validation")
     eflomal = await _get_eflomal_assessment(assessment_id, db)
     if not await is_user_authorized_for_assessment(current_user.id, assessment_id, db):
         raise HTTPException(
             status_code=403, detail="Not authorized for this assessment"
         )
+    mark("auth")
 
     _check_body_size(body)
     if not body:
@@ -604,6 +624,7 @@ async def push_eflomal_priors(
         }
         for item in body
     ]
+    mark("row_build", row_count=len(body))
     try:
         ids = await _batch_upsert(
             db,
@@ -613,6 +634,7 @@ async def push_eflomal_priors(
             update_cols=["alpha"],
         )
         await db.commit()
+        mark("commit")
         return InsertResponse(ids=ids)
     except IntegrityError:
         await db.rollback()
