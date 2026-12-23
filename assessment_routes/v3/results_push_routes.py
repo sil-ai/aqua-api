@@ -4,10 +4,11 @@ import re
 import socket
 from typing import List
 
+import asyncpg
 import fastapi
 from fastapi import Depends, HTTPException
 from sqlalchemy import delete, insert, select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.dependencies import get_db
@@ -95,6 +96,53 @@ async def _batch_insert(db, model_cls, rows):
         await db.execute(insert(model_cls).values(batch))
 
 
+async def _copy_insert(db, model_cls, rows):
+    """Insert rows with Postgres ``COPY``, inside the session's transaction (#1045).
+
+    ``_batch_insert`` spends most of its time building one statement with a parameter
+    per value, which also blocks the worker's event loop. ``COPY`` skips that step, but
+    it bypasses SQLAlchemy too, so this does by hand what ``insert()`` would do:
+
+    - Values go through each column type's bind processor. For JSONB that is the
+      serializer, which stores ``None`` as JSON ``null`` just as ``insert()`` does.
+    - Driver errors are raised as SQLAlchemy errors, which the endpoints turn into
+      their 400 and 500 responses.
+
+    Python-side column defaults are NOT applied, so every row must contain every column
+    that has one. All rows must have the same keys.
+    """
+    conn = await db.connection()
+    table = model_cls.__table__
+    columns = list(rows[0])
+    processors = [
+        table.c[name].type.dialect_impl(conn.dialect).bind_processor(conn.dialect)
+        for name in columns
+    ]
+    records = [
+        [
+            row[name] if process is None else process(row[name])
+            for name, process in zip(columns, processors)
+        ]
+        for row in rows
+    ]
+    driver = (await conn.get_raw_connection()).driver_connection
+    if not driver.is_in_transaction():
+        # SQLAlchemy opens the transaction on its first statement, and COPY is not one.
+        # Without this, a session's first COPY would commit by itself.
+        await conn.exec_driver_sql("SELECT 1")
+    try:
+        await driver.copy_records_to_table(table.name, records=records, columns=columns)
+    except asyncpg.IntegrityConstraintViolationError as error:
+        raise IntegrityError(f"COPY {table.name}", None, error) from error
+    except Exception as error:
+        # Not only asyncpg's own errors: a value it cannot encode (an infinite score, a
+        # lone surrogate) raises a bare ValueError here, where INSERT wrapped it.
+        if driver.is_closed():
+            # SQLAlchemy did not see the failure, so tell it not to reuse this one.
+            await conn.invalidate()
+        raise DBAPIError(f"COPY {table.name}", None, error) from error
+
+
 def _build_score_rows(assessment_id: int, items: List[AssessmentResultItem]):
     rows = []
     for item in items:
@@ -108,6 +156,7 @@ def _build_score_rows(assessment_id: int, items: List[AssessmentResultItem]):
                 "source": item.source,
                 "target": item.target,
                 "note": item.note,
+                "hide": False,
                 "book": book,
                 "chapter": chapter,
                 "verse": verse,
@@ -156,7 +205,7 @@ async def push_results(
     _check_body_size(body)
     rows = _build_score_rows(assessment_id, body)
     try:
-        await _batch_insert(db, AssessmentResult, rows)
+        await _copy_insert(db, AssessmentResult, rows)
         await db.commit()
         return InsertResponse(ids=[])
     except IntegrityError:
@@ -237,7 +286,7 @@ async def push_alignment_scores(
             }
         )
     try:
-        await _batch_insert(db, AlignmentTopSourceScores, rows)
+        await _copy_insert(db, AlignmentTopSourceScores, rows)
         await db.commit()
         return InsertResponse(ids=[])
     except IntegrityError:
@@ -323,7 +372,7 @@ async def push_alignment_threshold_scores(
             }
         )
     try:
-        await _batch_insert(db, AlignmentThresholdScores, rows)
+        await _copy_insert(db, AlignmentThresholdScores, rows)
         await db.commit()
         return InsertResponse(ids=[])
     except IntegrityError:
