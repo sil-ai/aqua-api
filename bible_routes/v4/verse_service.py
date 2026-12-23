@@ -83,6 +83,13 @@ as their own rows carrying the literal string ``<range>`` as scripture text; v4 
 under ``union``, where the mode means "verses this revision has text for" and an orphan
 marker has none. Under ``all`` they come back like any other row, with ``null`` text.
 
+Excluding continuation *rows* must not make a continuation *unaskable* (#1000). Its text
+exists, on the anchor's row, so a request that names one — in ``only_vrefs`` or as
+``book``/``chapter``/``verse`` — is answered with that row. :func:`_resolve_to_anchors`
+rewrites the scope before the query is built, because by the time the predicate above has
+run there is nothing left for the name to match. ``GET /v4/assessments/{id}/results``
+does not do this: its ``verse`` filter matches the verse a score is stored under.
+
 One query shape, two modes
 --------------------------
 
@@ -216,6 +223,47 @@ def covered_vrefs(
     return [vref, *continuations.get((book, int(chapter), int(verse)), ())]
 
 
+def _resolve_to_anchors(
+    scope: VerseScope, continuations: dict[tuple[str, int, int], list[str]]
+) -> VerseScope:
+    """``scope`` with every named continuation replaced by its span's anchor (#1000).
+
+    A continuation has no readable row of its own, so filtering on its name matches
+    nothing although the revision does have its text. Naming the anchor instead selects
+    the row that text is on, whichever of the two filters named the verse.
+
+    A request naming several verses of one span repeats its anchor in ``only_vrefs``,
+    which is harmless: the list feeds an ``IN``, so the row still comes back once. A
+    rewritten ``verse`` needs no change to ``book`` or ``chapter``, because a span never
+    crosses a chapter (see :mod:`bible_routes.v4.verse_range_service`).
+    A ``book`` or ``chapter`` scope is untouched: it already selects the anchor.
+
+    Not for ``include_verses=all``, where a continuation *is* a row and is returned as
+    itself. A name absent from the map passes through unchanged, including an orphan
+    marker, which has no anchor and so still matches nothing.
+    """
+    if not continuations or (scope.only_vrefs is None and scope.verse is None):
+        return scope
+
+    anchors = {
+        continuation: anchor
+        for anchor, covered in continuations.items()
+        for continuation in covered
+    }
+
+    if scope.only_vrefs is not None:
+        resolved = []
+        for vref in scope.only_vrefs:
+            anchor = anchors.get(vref)
+            resolved.append(
+                vref if anchor is None else f"{anchor[0]} {anchor[1]}:{anchor[2]}"
+            )
+        return scope.model_copy(update={"only_vrefs": resolved})
+
+    anchor = anchors.get(f"{scope.book} {scope.chapter}:{scope.verse}")
+    return scope if anchor is None else scope.model_copy(update={"verse": anchor[2]})
+
+
 def _scoped_verses_query(revision_id: int, scope: VerseScope):
     """The scoped, canonically-ordered verse query, without ``limit``/``offset``.
 
@@ -315,13 +363,19 @@ async def list_verses(
     its text covers, which does not change because a filter narrowed the page. So
     ``verse=20`` on a merged ``MAT 9:20-21`` returns one row whose ``vrefs`` names both
     verses even though only one was asked for — the same rule the results read follows,
-    and the reason the two can be joined.
+    and the reason the two can be joined. ``verse=21`` returns that same row, as does
+    either verse in ``only_vrefs``: see :func:`_resolve_to_anchors`.
 
     ``total`` and the page are two statements, so the usual rare offset-pagination drift
     between them applies. There is no watermark: ``verse_text`` carries no modification
     timestamp — it is write-once — so this list has no delta feed.
     """
     await revision_service.get_revision(db, user, revision_id)
+
+    continuations: dict[tuple[str, int, int], list[str]] = {}
+    if scope.include_verses is not IncludeVerses.all:
+        continuations = await continuations_for_revision(db, revision_id)
+        scope = _resolve_to_anchors(scope, continuations)
 
     stmt = _scoped_verses_query(revision_id, scope)
     rows = (await db.execute(stmt.limit(limit).offset(offset))).all()
@@ -333,11 +387,6 @@ async def list_verses(
         offset=offset,
         include_total=include_total,
     )
-
-    if scope.include_verses is IncludeVerses.all:
-        return list(rows), total, {}
-
-    continuations = await continuations_for_revision(db, revision_id)
     return list(rows), total, continuations
 
 

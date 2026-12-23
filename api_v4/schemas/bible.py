@@ -531,7 +531,8 @@ class VerseScope(V4BaseModel):
     only on ``/text``, its whole-revision read. ``include_verses=all`` with ``book=MAT``
     is every canonical verse of Matthew including the ones this revision lacks, and with
     ``only_vrefs=[...]`` it is a direct answer to "which of these references does this
-    revision have?".
+    revision have?". A verse merged into an earlier one answers there with null text and a
+    set ``id``, because its text is on the earlier verse's row.
 
     A well-formed ``book`` naming no book, or an ``only_vrefs`` entry naming no
     canonical verse, yields an empty page rather than a 404: these narrow an
@@ -573,7 +574,9 @@ class VerseScope(V4BaseModel):
         ge=1,
         description=(
             "Restrict to one verse. Requires `book` and `chapter`; excludes "
-            "`only_vrefs`."
+            "`only_vrefs`. Under the default `include_verses=union`, a verse the "
+            "revision merged into an earlier one in the same chapter returns that "
+            "merged row, whose `vref` is the span's first verse."
         ),
     )
     only_vrefs: list[str] | None = Field(
@@ -587,7 +590,9 @@ class VerseScope(V4BaseModel):
             f"Under the default `include_verses=union` a requested reference the "
             f"revision has no text for is absent from the page; use "
             f"`include_verses=all` to have every requested reference come back, with "
-            f"null text where there is none. **This is not the response's `vrefs`,** "
+            f"null text where there is none. A reference the revision merged into an "
+            f"earlier verse of the same chapter does have text: under `union` it returns "
+            f"that merged row, whose `vref` is the span's first verse. **This is not the response's `vrefs`,** "
             f"which reports the verses a returned row's text covers: a merged span "
             f"answers one reference you sent with a `vrefs` naming several, so the "
             f"response is never an echo of this list."

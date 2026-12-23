@@ -787,34 +787,114 @@ class TestMergedSpans:
         assert page["total"] == 1
         assert page["items"][0]["vrefs"] == ["MAT 9:20", "MAT 9:21"]
 
-    def test_asking_for_a_continuation_directly_returns_nothing(
+    @pytest.mark.parametrize(
+        "scope",
+        [
+            {"only_vrefs": ["MAT 9:21"]},
+            {"only_vrefs": ["mat 9:21"]},
+            {"only_vrefs": ["MAT 9:20", "MAT 9:21"]},
+            {"book": "MAT", "chapter": 9, "verse": 21},
+        ],
+        ids=["only_vrefs", "only_vrefs-lower-case", "only_vrefs-both", "verse"],
+    )
+    def test_asking_for_a_continuation_returns_the_row_its_text_is_on(
+        self, client, regular_token1, merged_revision, scope
+    ):
+        """The continuation is not a row in its own right, but the revision has its text
+        (#1000). Both filters answer with the anchor's row, once, and count it once."""
+        page = _page(_verses(client, regular_token1, merged_revision, **scope))
+        assert page["total"] == 1
+        [row] = page["items"]
+        assert row["vref"] == "MAT 9:20"
+        assert row["vrefs"] == ["MAT 9:20", "MAT 9:21"]
+        assert row["text"].startswith("And, behold, a woman")
+
+    @pytest.mark.parametrize("verse", [3, 4])
+    def test_every_continuation_of_a_longer_span_finds_the_anchor(
+        self, client, regular_token1, merged_revision, verse
+    ):
+        """The anchor is the span's first verse, not the verse just before: ``25:4``
+        follows another marker."""
+        for scope in (
+            {"only_vrefs": [f"MAT 25:{verse}"]},
+            {"book": "MAT", "chapter": 25, "verse": verse},
+        ):
+            rows = _rows(_verses(client, regular_token1, merged_revision, **scope))
+            assert [row["vref"] for row in rows] == ["MAT 25:2"]
+
+    def test_continuations_mix_with_ordinary_verses_in_canonical_order(
         self, client, regular_token1, merged_revision
     ):
-        """The continuation is not a row in its own right, by either route into it."""
-        assert (
-            _rows(
+        """Two spans and an unmerged verse, paged one row at a time: the resolved list is
+        what gets counted, ordered and paged."""
+        wanted = ["MAT 25:4", "MAT 9:22", "MAT 9:21", "MAT 25:3"]
+        pages = [
+            _page(
                 _verses(
                     client,
                     regular_token1,
                     merged_revision,
-                    book="MAT",
-                    chapter=9,
-                    verse=21,
+                    only_vrefs=wanted,
+                    limit=1,
+                    offset=offset,
                 )
             )
-            == []
+            for offset in range(3)
+        ]
+        assert [page["total"] for page in pages] == [3, 3, 3]
+        assert [page["items"][0]["vref"] for page in pages] == [
+            "MAT 9:20",
+            "MAT 9:22",
+            "MAT 25:2",
+        ]
+
+    @pytest.mark.parametrize(
+        "scope",
+        [
+            {"only_vrefs": ["MAT 10:1"]},
+            {"book": "MAT", "chapter": 10, "verse": 1},
+        ],
+        ids=["only_vrefs", "verse"],
+    )
+    def test_asking_for_a_chapter_opening_marker_still_returns_nothing(
+        self, client, regular_token1, db_session, group1_version, scope
+    ):
+        """It attaches to no earlier verse, so there is no text to answer with."""
+        revision_id = _revision_with(
+            db_session,
+            group1_version,
+            {
+                "MAT 9:38": "Pray ye therefore",
+                "MAT 10:1": RANGE,
+                "MAT 10:2": "Now the names",
+            },
         )
-        assert (
-            _rows(
-                _verses(
-                    client,
-                    regular_token1,
-                    merged_revision,
-                    only_vrefs=["MAT 9:21"],
-                )
+        page = _page(_verses(client, regular_token1, revision_id, **scope))
+        assert page["items"] == [] and page["total"] == 0
+
+    @pytest.mark.parametrize(
+        "scope",
+        [
+            {"only_vrefs": ["MAT 9:21"]},
+            {"book": "MAT", "chapter": 9, "verse": 21},
+        ],
+        ids=["only_vrefs", "verse"],
+    )
+    def test_all_mode_answers_a_continuation_as_itself(
+        self, client, regular_token1, merged_revision, scope
+    ):
+        """``all`` does no merging, so the verse asked for is the row that comes back."""
+        [row] = _rows(
+            _verses(
+                client,
+                regular_token1,
+                merged_revision,
+                include_verses="all",
+                **scope,
             )
-            == []
         )
+        assert row["vref"] == "MAT 9:21" and row["vrefs"] == ["MAT 9:21"]
+        assert row["text"] is None and row["id"] is not None
 
     def test_the_response_vrefs_is_span_coverage_not_an_echo_of_the_request(
         self, client, regular_token1, merged_revision
