@@ -254,11 +254,12 @@ async def list_verses(
     like `"MAT 9:20-21"`, which matches no line of a `vref.txt` fixture and would be
     silently dropped by a client that joins on it.
 
-    **Asking for any verse of a span returns the span's row.** `MAT 9:21` above has text,
-    stored under `MAT 9:20`, so both `only_vrefs=MAT 9:21` and
-    `book=MAT&chapter=9&verse=21` return the `MAT 9:20` row. Match what you asked for
-    against `vrefs`, not `vref`. Asking for several verses of one span returns its row
-    once. The `verse` filter on `GET /v4/assessments/{id}/results` differs: it matches only
+    **Asking for any verse of a span returns the span's row**, under the default
+    `include_verses=union`. `MAT 9:21` above has text, stored under `MAT 9:20`, so both
+    `only_vrefs=MAT 9:21` and `book=MAT&chapter=9&verse=21` return the `MAT 9:20` row.
+    Match what you asked for against `vrefs`, not `vref`. Asking for several verses of one
+    span returns its row once. A span never crosses a chapter: a marker that opens a
+    chapter belongs to no span, and asking for it returns nothing. The `verse` filter on `GET /v4/assessments/{id}/results` differs: it matches only
     the verse a score is stored under, so `verse=21` finds nothing there.
 
     This is the field pair `GET /v4/assessments/{id}/results` carries, with the same

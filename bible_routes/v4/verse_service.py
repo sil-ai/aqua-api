@@ -232,9 +232,10 @@ def _resolve_to_anchors(
     nothing although the revision does have its text. Naming the anchor instead selects
     the row that text is on, whichever of the two filters named the verse.
 
-    ``only_vrefs`` is de-duplicated so a request naming a whole span does not repeat its
-    anchor. A rewritten ``verse`` needs no change to ``book`` or ``chapter``, because a
-    span never crosses a chapter (see :mod:`bible_routes.v4.verse_range_service`).
+    A request naming several verses of one span repeats its anchor in ``only_vrefs``,
+    which is harmless: the list feeds an ``IN``, so the row still comes back once. A
+    rewritten ``verse`` needs no change to ``book`` or ``chapter``, because a span never
+    crosses a chapter (see :mod:`bible_routes.v4.verse_range_service`).
     A ``book`` or ``chapter`` scope is untouched: it already selects the anchor.
 
     Not for ``include_verses=all``, where a continuation *is* a row and is returned as
@@ -257,7 +258,7 @@ def _resolve_to_anchors(
             resolved.append(
                 vref if anchor is None else f"{anchor[0]} {anchor[1]}:{anchor[2]}"
             )
-        return scope.model_copy(update={"only_vrefs": list(dict.fromkeys(resolved))})
+        return scope.model_copy(update={"only_vrefs": resolved})
 
     anchor = anchors.get(f"{scope.book} {scope.chapter}:{scope.verse}")
     return scope if anchor is None else scope.model_copy(update={"verse": anchor[2]})
