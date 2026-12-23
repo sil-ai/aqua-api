@@ -573,7 +573,9 @@ class VerseScope(V4BaseModel):
         ge=1,
         description=(
             "Restrict to one verse. Requires `book` and `chapter`; excludes "
-            "`only_vrefs`."
+            "`only_vrefs`. Under the default `include_verses=union`, a verse the "
+            "revision merged into an earlier one returns that merged row, whose `vref` "
+            "is the span's first verse."
         ),
     )
     only_vrefs: list[str] | None = Field(
@@ -587,7 +589,9 @@ class VerseScope(V4BaseModel):
             f"Under the default `include_verses=union` a requested reference the "
             f"revision has no text for is absent from the page; use "
             f"`include_verses=all` to have every requested reference come back, with "
-            f"null text where there is none. **This is not the response's `vrefs`,** "
+            f"null text where there is none. A reference the revision merged into an "
+            f"earlier verse does have text, and returns that merged row, whose `vref` "
+            f"is the span's first verse. **This is not the response's `vrefs`,** "
             f"which reports the verses a returned row's text covers: a merged span "
             f"answers one reference you sent with a `vrefs` naming several, so the "
             f"response is never an echo of this list."
